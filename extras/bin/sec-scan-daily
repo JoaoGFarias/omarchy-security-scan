@@ -2,7 +2,11 @@
 # Unattended daily run: scan without sudo, notify with verdict + share key,
 # and nag (daily) for the root scan once the last one is >= 7 days old.
 set -uo pipefail
-STATE="$HOME/.local/state/sec-scan"; mkdir -p "$STATE"
+# The log below receives the full report: keep it private to this user. A
+# redirect keeps an existing file's mode, so tighten old copies explicitly.
+umask 077
+STATE="$HOME/.local/state/sec-scan"; mkdir -p "$STATE"; chmod 700 "$STATE"
+[[ -e "$STATE/last-daily.log" ]] && chmod 600 "$STATE/last-daily.log"
 SEC_SCAN_NO_SUDO=1 "$HOME/.local/bin/sec-scan" > "$STATE/last-daily.log" 2>&1
 R="$HOME/security-reports/latest/report.json"
 if [[ ! -r "$R" ]]; then
