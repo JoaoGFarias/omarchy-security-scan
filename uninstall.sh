@@ -19,16 +19,24 @@ done
 drop() { # drop <src> <dest>: remove dest if it is our link or an unedited copy
   local src=$1 dest=$2
   [[ -e $dest || -L $dest ]] || return 0
-  if [[ -L $dest && $(readlink -f "$dest") == "$(readlink -f "$src")" ]] || cmp -s "$src" "$dest" || (( force )); then
+  if ours "$src" "$dest" || (( force )); then
     rm -f "$dest"; echo "removed  $dest"
   else
     echo "kept     $dest (edited; --force to remove)"
   fi
 }
 
+# ours <src> <dest>: dest is our link or a byte-identical copy of src
+ours() { [[ -L $2 && $(readlink -f "$2") == "$(readlink -f "$1")" ]] || { [[ ! -L $2 && -f $2 ]] && cmp -s "$1" "$2"; }; }
+
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-if systemctl --user is-enabled sec-scan.timer >/dev/null 2>&1; then
-  systemctl --user disable --now sec-scan.timer
+# Only stop a timer this plugin installed; a different sec-scan.timer is the user's.
+if ours "$here/extras/systemd/sec-scan.timer" "$units/sec-scan.timer" || (( force )); then
+  if systemctl --user is-enabled sec-scan.timer >/dev/null 2>&1; then
+    systemctl --user disable --now sec-scan.timer
+  fi
+else
+  echo "leaving sec-scan.timer enabled: $units/sec-scan.timer is not this plugin's (--force to stop it)"
 fi
 drop "$here/extras/systemd/sec-scan.timer" "$units/sec-scan.timer"
 drop "$here/extras/systemd/sec-scan.service" "$units/sec-scan.service"

@@ -49,6 +49,9 @@ put() { # put <src> <dest> <mode>
   fi
 }
 
+# ours <src> <dest>: dest is our link or a byte-identical copy of src
+ours() { [[ -L $2 && $(readlink -f "$2") == "$(readlink -f "$1")" ]] || { [[ ! -L $2 && -f $2 ]] && cmp -s "$1" "$2"; }; }
+
 put "$here/extras/bin/sec-scan" "$HOME/.local/bin/sec-scan" 755
 put "$here/extras/bin/sec-scan-daily" "$HOME/.local/bin/sec-scan-daily" 755
 if (( skill )) && [[ -d $HOME/.claude ]]; then
@@ -59,7 +62,13 @@ if (( timer )); then
   put "$here/extras/systemd/sec-scan.service" "$units/sec-scan.service" 644
   put "$here/extras/systemd/sec-scan.timer" "$units/sec-scan.timer" 644
   systemctl --user daemon-reload
-  systemctl --user enable --now sec-scan.timer
+  # Only start a timer whose unit files are ours; a kept, different unit is the user's.
+  if ours "$here/extras/systemd/sec-scan.service" "$units/sec-scan.service" &&
+     ours "$here/extras/systemd/sec-scan.timer" "$units/sec-scan.timer"; then
+    systemctl --user enable --now sec-scan.timer
+  else
+    echo "not enabling sec-scan.timer: the unit files in $units are not this plugin's"
+  fi
 fi
 
 missing=()

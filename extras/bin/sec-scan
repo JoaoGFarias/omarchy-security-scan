@@ -31,11 +31,14 @@ done
 CHECKS=(pkg_cve integrity lynis rkhunter clamav trivy listening nmap services)
 if (( LIST )); then printf '%s\n' "${CHECKS[@]}"; exit 0; fi
 
+# Reports hold local security findings and raw tool output: private to this user.
+umask 077
 BASE="$HOME/security-reports"
 TS=$(date +%Y%m%d-%H%M%S)
 OUT="$BASE/$TS"
 RAW="$OUT/raw"
 mkdir -p "$RAW"
+chmod 700 "$BASE"
 PREV=""; [[ -d "$BASE/latest" ]] && PREV=$(readlink -f "$BASE/latest")
 : > "$OUT/findings.tsv"; : > "$OUT/summary.tsv"
 
@@ -117,9 +120,15 @@ check_integrity() {
 
 check_lynis() {
   need lynis || return; need_root || return
+  # lynis writes its files as root, so it writes them only into a fresh root-owned
+  # directory, never into the user-writable report tree (a planted symlink there
+  # would redirect a root write). This shell then copies them out by reading.
+  local work; work=$(sudo -n mktemp -d /tmp/sec-scan-lynis.XXXXXXXX) || { result lynis ERROR 0 "could not create a private work directory"; return; }
   sudo -n lynis audit system --quick --no-colors --quiet \
-    --logfile "$RAW/lynis.full.log" --report-file "$RAW/lynis.report.dat" > "$RAW/lynis.log" 2>&1
-  sudo -n chown "$USER" "$RAW"/lynis.* 2>/dev/null   # lynis writes root-owned files
+    --logfile "$work/lynis.full.log" --report-file "$work/lynis.report.dat" > "$RAW/lynis.log" 2>&1
+  sudo -n cat "$work/lynis.full.log" > "$RAW/lynis.full.log" 2>/dev/null
+  sudo -n cat "$work/lynis.report.dat" > "$RAW/lynis.report.dat" 2>/dev/null
+  sudo -n rm -rf -- "$work"
   [[ -r "$RAW/lynis.report.dat" && -s "$RAW/lynis.report.dat" ]] || { result lynis ERROR 0 "no report produced, see raw/lynis.log"; return; }
   local w=0 s=0 line
   while IFS= read -r line; do
