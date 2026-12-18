@@ -1,0 +1,8 @@
+{
+  "name": "sysmon-mutation-deps",
+  "private": true,
+  "description": "Locked dependencies for scripts/mutation.sh. Installed into a throwaway directory, never here.",
+  "dependencies": {
+    "@stryker-mutator/core": "10.1.1"
+  }
+}

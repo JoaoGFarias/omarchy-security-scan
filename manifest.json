@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "joao.secscan",
+  "name": "Security Scan",
+  "version": "1.0.0",
+  "author": "JoaoGFarias",
+  "description": "The latest sec-scan verdict in the bar, with a card of per-check results and buttons to triage with Claude, open the report, copy the share key, or start a scan.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Security Scan",
+    "description": "The latest sec-scan verdict in the bar, with a card of per-check results and buttons to triage with Claude, open the report, copy the share key, or start a scan.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

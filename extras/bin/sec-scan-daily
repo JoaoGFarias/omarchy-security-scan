@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Unattended daily run: scan without sudo, notify with verdict + share key,
+# and nag (daily) for the root scan once the last one is >= 7 days old.
+set -uo pipefail
+STATE="$HOME/.local/state/sec-scan"; mkdir -p "$STATE"
+SEC_SCAN_NO_SUDO=1 "$HOME/.local/bin/sec-scan" > "$STATE/last-daily.log" 2>&1
+R="$HOME/security-reports/latest/report.json"
+if [[ ! -r "$R" ]]; then
+  notify-send -u critical "Security scan failed" "See $STATE/last-daily.log"; exit 1
+fi
+read -r verdict key hi crit med new res < <(jq -r '[.verdict,.key,.severity_counts.high,.severity_counts.critical,.severity_counts.medium,(.new_since_last//0),(.resolved_since_last//0)]|@tsv' "$R")
+urg=low; (( new > 0 )) && urg=normal; (( crit + hi > 0 && new > 0 )) && urg=critical
+body="$crit critical, $hi high, $med medium | $new new, $res resolved
+Key: $key"
+# the notification waits for a click, so it runs in its own transient unit
+systemd-run --user --collect --quiet --unit="sec-scan-notify-$$" bash -c '
+  a=$(notify-send -u "$1" -A copy="Copy key" -A open="Open report" -t 0 "Security scan: $2" "$3")
+  case "$a" in
+    copy) wl-copy "$4" ;;
+    open) xdg-open "$HOME/security-reports/latest/report.md" ;;
+  esac' _ "$urg" "$verdict" "$body" "$key"
+
+# weekly root scan reminder (re-sent daily until done)
+last=$(cat "$STATE/last-root-scan" 2>/dev/null || echo 0)
+if (( $(date +%s) - last >= 7*86400 )); then
+  systemd-run --user --collect --quiet --unit="sec-scan-remind-$$" bash -c '
+    a=$(notify-send -u normal -A run="Run now" -t 0 "Weekly deep security scan due" "Needs sudo (lynis, rkhunter, full integrity). Click Run now.")
+    [[ "$a" == run ]] && xdg-terminal-exec bash -c "sec-scan --init-baseline; echo; read -rp \"Done. Press Enter to close.\""'
+fi

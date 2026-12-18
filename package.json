@@ -1,0 +1,13 @@
+{
+  "name": "omarchy-secscan",
+  "version": "1.0.0",
+  "private": true,
+  "license": "WTFPL",
+  "scripts": {
+    "typecheck": "bash scripts/typecheck.sh",
+    "test": "npm run typecheck && node --test",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=SecscanModel.js --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100",
+    "check": "npm run typecheck && npm run coverage && npm run mutation",
+    "mutation": "bash scripts/mutation.sh"
+  }
+}

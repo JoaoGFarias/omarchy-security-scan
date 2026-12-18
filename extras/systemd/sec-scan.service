@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily security scan (sec-scan)
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sh -c 'for i in $(seq 60); do getent hosts security.archlinux.org >/dev/null && exit 0; sleep 5; done; exit 0'
+ExecStart=%h/.local/bin/sec-scan-daily
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h

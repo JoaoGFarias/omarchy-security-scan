@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# sec-scan — one-shot security scan of this Arch box with a compact, diffable report.
+#
+# Usage: sec-scan [--full] [--init-baseline] [--path DIR] [--skip a,b,c] [--list]
+#   --full           ClamAV scans all of $HOME (default: Downloads, /tmp, ~/.local/bin)
+#   --init-baseline  create rkhunter baseline if missing (only do this on a system you trust)
+#   --path DIR       project tree for trivy (default: ~/Work)
+#   --skip LIST      comma-separated check ids to skip
+#
+# Output: ~/security-reports/<timestamp>/ (and ~/security-reports/latest symlink)
+#   report.md      human report: verdict, check table, top findings, delta vs previous run
+#   report.json    same data, machine-readable (read this first if you are an LLM)
+#   findings.tsv   one finding per line: check<TAB>severity<TAB>key<TAB>message
+#   summary.tsv    one check per line:   id<TAB>status<TAB>count<TAB>seconds<TAB>headline
+#   raw/<id>.log   full raw tool output for drill-down
+set -uo pipefail
+
+FULL=0; INIT_BASELINE=0; SCAN_PATH="$HOME/Work"; SKIP=","; LIST=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --full) FULL=1 ;;
+    --init-baseline) INIT_BASELINE=1 ;;
+    --path) SCAN_PATH="$2"; shift ;;
+    --skip) SKIP=",$2," ; shift ;;
+    --list) LIST=1 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    *) echo "unknown arg: $1" >&2; exit 2 ;;
+  esac; shift
+done
+
+CHECKS=(pkg_cve integrity lynis rkhunter clamav trivy listening nmap services)
+if (( LIST )); then printf '%s\n' "${CHECKS[@]}"; exit 0; fi
+
+BASE="$HOME/security-reports"
+TS=$(date +%Y%m%d-%H%M%S)
+OUT="$BASE/$TS"
+RAW="$OUT/raw"
+mkdir -p "$RAW"
+PREV=""; [[ -d "$BASE/latest" ]] && PREV=$(readlink -f "$BASE/latest")
+: > "$OUT/findings.tsv"; : > "$OUT/summary.tsv"
+
+# --- sudo, kept alive for the duration ---------------------------------------
+HAVE_SUDO=0
+if [[ -z "${SEC_SCAN_NO_SUDO:-}" ]] && { sudo -n true 2>/dev/null || { [[ -t 0 ]] && sudo -v; }; }; then HAVE_SUDO=1; fi
+if (( HAVE_SUDO )); then
+  ( while true; do sudo -n true 2>/dev/null; sleep 50; kill -0 "$$" 2>/dev/null || exit; done ) &
+  KEEPALIVE=$!
+  trap 'kill $KEEPALIVE 2>/dev/null' EXIT
+else
+  echo "WARNING: no sudo (needs a real terminal; run 'sudo -v' first). Root-only checks will be SKIPped." >&2
+fi
+
+# --- helpers ------------------------------------------------------------------
+# finding <check> <severity> <key> <message>   severity: critical|high|medium|low|info
+IGNORE="${XDG_CONFIG_HOME:-$HOME/.config}/sec-scan/ignore.txt"
+IGNORE_RE=""; [[ -f "$IGNORE" ]] && IGNORE_RE=$(grep -vE '^\s*(#|$)' "$IGNORE" | paste -sd'|' -)
+: > "$OUT/suppressed.tsv"
+finding() {
+  local msg="${4//$'\t'/ }"
+  if [[ -n "$IGNORE_RE" ]] && grep -qE "$IGNORE_RE" <<<"$1	$msg"; then
+    printf '%s\t%s\t%s\n' "$1" "$2" "$msg" >> "$OUT/suppressed.tsv"; return
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$msg" >> "$OUT/findings.tsv"
+}
+# result <id> <status> <count> <headline>      status: PASS|WARN|FAIL|SKIP|ERROR
+result() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(( SECONDS - T0 ))" "$4" >> "$OUT/summary.tsv"; }
+need_root() { (( HAVE_SUDO )) || { result "$CUR" SKIP 0 "needs sudo; run sec-scan from a terminal"; return 1; }; }
+need() { command -v "$1" >/dev/null 2>&1 || { result "$CUR" SKIP 0 "missing tool: $1"; return 1; }; }
+skipped() { [[ "$SKIP" == *",$1,"* ]]; }
+
+# --- checks -------------------------------------------------------------------
+check_pkg_cve() {
+  need arch-audit || return
+  arch-audit --json > "$RAW/pkg_cve.json" 2> "$RAW/pkg_cve.err"
+  jq -e . "$RAW/pkg_cve.json" >/dev/null 2>&1 || { result pkg_cve ERROR 0 "arch-audit failed, see raw/pkg_cve.err"; return; }
+  # one finding per Arch Vulnerability Group (AVG): stable key, can be ignored individually
+  local avg pkgs sev typ fixed ncve cves
+  while IFS='|' read -r avg pkgs sev typ fixed ncve cves; do   # '|' not tab: tab is IFS-whitespace and collapses empty fields
+    local fix="no fix yet"; [[ -n "$fixed" ]] && fix="fixed in $fixed"
+    finding pkg_cve "$(tr 'A-Z' 'a-z' <<<"$sev")" "$avg" "$avg $pkgs: $typ; $ncve CVEs e.g. $cves ($fix)"
+  done < <(jq -r '.[] | [.name, (.packages|join(",")), .severity, .type, (.fixed // ""), (.issues|length), (.issues[0:3]|join(", "))] | map(tostring) | join("|")' "$RAW/pkg_cve.json")
+  # count what survived the ignore list
+  local n fixable
+  n=$(grep -c '^pkg_cve	' "$OUT/findings.tsv" || true)
+  fixable=$(grep '^pkg_cve	' "$OUT/findings.tsv" | grep -c '(fixed in ' || true)
+  if   (( fixable > 0 )); then result pkg_cve FAIL "$n" "$n open vulnerability groups, $fixable fixable now via pacman -Syu"
+  elif (( n > 0 ));       then result pkg_cve WARN "$n" "$n open vulnerability groups, none fixable yet (nothing to do but wait)"
+  else result pkg_cve PASS 0 "no open CVEs in installed packages"; fi
+}
+
+check_integrity() {
+  if (( HAVE_SUDO )); then sudo -n pacman -Qkk > "$RAW/integrity.log" 2>&1
+  else pacman -Qkk > "$RAW/integrity.log" 2>&1; fi
+  grep -q 'a password is required' "$RAW/integrity.log" && { result integrity ERROR 0 "sudo failed"; return; }
+  # drop clean lines and expected modified backup/config files
+  local bad; bad=$(grep -E '^(warning|error):' "$RAW/integrity.log" | grep -v 'backup file' || true)
+  local n=0 unreadable=0 line
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    # unreadable files: not evidence of tampering, just incomplete coverage
+    if [[ "$line" == *'failed to calculate'* || "$line" == *'Permission denied'* ]]; then unreadable=$((unreadable+1)); continue; fi
+    # mtime-only changes are benign noise
+    [[ "$line" == *'Modification time mismatch)' ]] && continue
+    n=$((n+1))
+    local sev=high
+    [[ "$line" == *'Permissions mismatch'* || "$line" == *'GID mismatch'* || "$line" == *'UID mismatch'* || "$line" == *'Symlink path mismatch'* ]] && sev=low
+    finding integrity "$sev" "$(md5sum <<<"$line" | cut -c1-8)" "$line"
+  done <<< "$bad"
+  local mod; mod=$(grep -c 'backup file' "$RAW/integrity.log" || true)
+  local note="$mod edited config files ignored"
+  (( unreadable )) && note="$note; $unreadable files unreadable (run with sudo for full coverage)"
+  if (( n == 0 )); then
+    if (( unreadable )); then result integrity WARN 0 "no mismatches in readable files ($note)"
+    else result integrity PASS 0 "all package files match ($note)"; fi
+  else result integrity WARN "$n" "$n altered package files ($note)"; fi
+}
+
+check_lynis() {
+  need lynis || return; need_root || return
+  sudo -n lynis audit system --quick --no-colors --quiet \
+    --logfile "$RAW/lynis.full.log" --report-file "$RAW/lynis.report.dat" > "$RAW/lynis.log" 2>&1
+  sudo -n chown "$USER" "$RAW"/lynis.* 2>/dev/null   # lynis writes root-owned files
+  [[ -r "$RAW/lynis.report.dat" && -s "$RAW/lynis.report.dat" ]] || { result lynis ERROR 0 "no report produced, see raw/lynis.log"; return; }
+  local w=0 s=0 line
+  while IFS= read -r line; do
+    finding lynis medium "$(cut -d'|' -f1 <<<"$line")" "$(cut -d'|' -f1,2 <<<"$line")"; w=$((w+1))
+  done < <(grep '^warning\[\]=' "$RAW/lynis.report.dat" | sed 's/^warning\[\]=//')
+  while IFS= read -r line; do
+    finding lynis low "$(cut -d'|' -f1 <<<"$line")" "$(cut -d'|' -f1,2 <<<"$line")"; s=$((s+1))
+  done < <(grep '^suggestion\[\]=' "$RAW/lynis.report.dat" | sed 's/^suggestion\[\]=//')
+  local hi; hi=$(grep '^hardening_index=' "$RAW/lynis.report.dat" | cut -d= -f2)
+  [[ -n "$hi" ]] || { result lynis ERROR 0 "report unreadable/unparseable, see raw/lynis.report.dat"; return; }
+  local st=PASS; (( w > 0 )) && st=WARN
+  result lynis "$st" "$w" "hardening index ${hi:-?}/100, $w warnings, $s suggestions"
+}
+
+check_rkhunter() {
+  need rkhunter || return; need_root || return
+  if ! sudo -n test -s /var/lib/rkhunter/db/rkhunter.dat; then
+    if (( INIT_BASELINE )); then sudo -n rkhunter --propupd > "$RAW/rkhunter.propupd.log" 2>&1
+    else result rkhunter SKIP 0 "no baseline; rerun with --init-baseline on a trusted system"; return; fi
+  fi
+  sudo -n rkhunter --update > "$RAW/rkhunter.update.log" 2>&1 || true
+  sudo -n rkhunter --check --sk --nocolors --rwo > "$RAW/rkhunter.log" 2>&1
+  local n=0 line
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    n=$((n+1)); finding rkhunter medium "$(md5sum <<<"$line" | cut -c1-8)" "$line"
+  done < <(grep -E '^Warning' "$RAW/rkhunter.log")
+  if (( n == 0 )); then result rkhunter PASS 0 "no rootkit warnings"
+  else result rkhunter WARN "$n" "$n rkhunter warnings (often false positives on Arch; verify)"; fi
+}
+
+check_clamav() {
+  need clamscan || return
+  (( HAVE_SUDO )) && { sudo -n freshclam > "$RAW/clamav.freshclam.log" 2>&1 || true; }
+  local targets=("$HOME/Downloads" /tmp "$HOME/.local/bin")
+  (( FULL )) && targets=("$HOME")
+  clamscan -r -i --no-summary "${targets[@]}" > "$RAW/clamav.log" 2>&1
+  local n=0 line
+  while IFS= read -r line; do
+    n=$((n+1)); finding clamav high "$(md5sum <<<"$line" | cut -c1-8)" "$line"
+  done < <(grep ' FOUND$' "$RAW/clamav.log")
+  local scope="Downloads,/tmp,~/.local/bin"; (( FULL )) && scope="all of \$HOME"
+  if (( n == 0 )); then result clamav PASS 0 "no malware found in $scope"
+  else result clamav FAIL "$n" "$n infected files in $scope"; fi
+}
+
+check_trivy() {
+  need trivy || return
+  [[ -d "$SCAN_PATH" ]] || { result trivy SKIP 0 "path not found: $SCAN_PATH"; return; }
+  trivy fs --quiet --scanners vuln,secret,misconfig --format json \
+    --skip-dirs node_modules --skip-dirs .git --skip-dirs target --skip-dirs .venv \
+    -o "$RAW/trivy.json" "$SCAN_PATH" > "$RAW/trivy.log" 2>&1
+  [[ -s "$RAW/trivy.json" ]] || { result trivy ERROR 0 "no output, see raw/trivy.log"; return; }
+  jq -r '.Results[]? | .Target as $t |
+      ( (.Vulnerabilities[]? | [ "vuln", .Severity, "\($t):\(.VulnerabilityID):\(.PkgName)", "\(.PkgName) \(.InstalledVersion) \(.VulnerabilityID) fixed:\(.FixedVersion // "none") in \($t)" ]),
+        (.Secrets[]?          | [ "secret", .Severity, "\($t):\(.RuleID):\(.StartLine)", "\(.Title) at \($t):\(.StartLine)" ]),
+        (.Misconfigurations[]?| [ "misconf", .Severity, "\($t):\(.ID)", "\(.ID) \(.Title) in \($t)" ]) ) | @tsv' \
+    "$RAW/trivy.json" 2>/dev/null | sort -u > "$RAW/trivy.tsv"
+  local n=0 kind sev key msg
+  while IFS=$'\t' read -r kind sev key msg; do
+    n=$((n+1)); finding "trivy_$kind" "$(tr 'A-Z' 'a-z' <<<"$sev")" "$key" "$msg"
+  done < "$RAW/trivy.tsv"
+  local c h; c=$(grep -c "^trivy_.*	critical	" "$OUT/findings.tsv" || true); h=$(grep -c "^trivy_.*	high	" "$OUT/findings.tsv" || true)
+  if (( n == 0 )); then result trivy PASS 0 "nothing found under $SCAN_PATH"
+  elif (( c + h > 0 )); then result trivy FAIL "$n" "$n findings ($c critical, $h high) under $SCAN_PATH"
+  else result trivy WARN "$n" "$n lower-severity findings under $SCAN_PATH"; fi
+}
+
+check_listening() {
+  # -e adds the owning cgroup, so sockets with no visible process (kernel sockets such as WireGuard, or another
+  # user's process when not run as root) can still be attributed to a systemd unit
+  ss -H -tulpne > "$RAW/listening.log" 2>&1
+  # anything bound to a non-loopback address
+  local n=0 proto addr rest proc
+  while read -r proto _ _ _ addr _ rest; do
+    [[ "$addr" =~ ^(127\.|\[::1\]|::1|\[::ffff:127\.) ]] && continue
+    proc=""
+    [[ "$rest" =~ (users:\(\([^\ ]*\)\)) ]] && proc=${BASH_REMATCH[1]}
+    if [[ -z "$proc" ]]; then
+      proc="unknown process"
+      [[ "$rest" =~ cgroup:[^\ ]*/([^/\ ]+\.(service|scope)) ]] && proc+=" (cgroup ${BASH_REMATCH[1]})"
+    fi
+    n=$((n+1)); finding listening low "$proto/$addr" "$proto $addr $proc"
+  done < "$RAW/listening.log"
+  if (( n == 0 )); then result listening PASS 0 "nothing listening beyond loopback"
+  else result listening WARN "$n" "$n sockets reachable from the network"; fi
+}
+
+check_nmap() {
+  need nmap || return
+  nmap -Pn -p- -T4 localhost -oG "$RAW/nmap.gnmap" > "$RAW/nmap.log" 2>&1
+  # ephemeral ports (>=32768) belong to short-lived local apps; list only well-known/registered ones
+  local all; all=$(grep -o '[0-9]*/open/[a-z]*' "$RAW/nmap.gnmap" | cut -d/ -f1)
+  local ports; ports=$(awk '$1<32768' <<<"$all" | tr '\n' ' ')
+  local eph; eph=$(awk '$1>=32768' <<<"$all" | wc -l)
+  result nmap PASS "$(wc -w <<<"$ports")" "open on localhost: ${ports:-none}(+ $eph ephemeral ports >=32768) (informational)"
+}
+
+check_services() {
+  need systemd-analyze || return
+  systemd-analyze security --no-pager > "$RAW/services.log" 2>&1
+  local n=0 unit exp
+  while read -r unit exp _; do
+    [[ "$exp" =~ ^[0-9.]+$ ]] || continue
+    awk "BEGIN{exit !($exp >= 9.0)}" || continue
+    n=$((n+1)); finding services info "$unit" "$unit exposure $exp (UNSAFE)"
+  done < "$RAW/services.log"
+  result services PASS "$n" "$n services rated UNSAFE by systemd sandboxing score (informational)"
+}
+
+# --- run ----------------------------------------------------------------------
+for c in "${CHECKS[@]}"; do
+  CUR=$c; T0=$SECONDS
+  if skipped "$c"; then result "$c" SKIP 0 "skipped by --skip"; continue; fi
+  echo ">> $c" >&2
+  "check_$c" || grep -q "^$c	" "$OUT/summary.tsv" || result "$c" ERROR 0 "check crashed"
+done
+
+# --- report -------------------------------------------------------------------
+python3 -I - "$OUT" "$PREV" "$TS" <<'PY'
+import sys, json, csv, os
+out, prev, ts = sys.argv[1:4]
+def rd(p):
+    if not p or not os.path.exists(p): return []
+    return list(csv.reader(open(p), delimiter="\t", quoting=csv.QUOTE_NONE))
+summ = [dict(zip(("id","status","count","seconds","headline"), r)) for r in rd(f"{out}/summary.tsv")]
+find = [dict(zip(("check","severity","key","message"), r)) for r in rd(f"{out}/findings.tsv") if len(r)==4]
+prevkeys = {(r[0], r[2]) for r in rd(f"{prev}/findings.tsv") if len(r)==4} if prev else None
+order = {"critical":0,"high":1,"medium":2,"low":3,"info":4}
+for f in find:
+    f["new"] = (prevkeys is not None) and ((f["check"], f["key"]) not in prevkeys)
+find.sort(key=lambda f: (order.get(f["severity"], 9), f["check"], f["key"]))
+sev = {k: sum(1 for f in find if f["severity"]==k) for k in order}
+st = [s["status"] for s in summ]
+verdict = "FAIL" if "FAIL" in st else "WARN" if ("WARN" in st or "ERROR" in st) else "PASS"
+new = [f for f in find if f["new"] and f["severity"] != "info"]
+fixed = 0
+if prevkeys is not None:
+    cur = {(f["check"], f["key"]) for f in find}
+    fixed = len(prevkeys - cur)
+rep = {"key": "sec-"+ts, "timestamp": ts, "verdict": verdict, "severity_counts": sev,
+       "new_since_last": len(new) if prevkeys is not None else None,
+       "resolved_since_last": fixed if prevkeys is not None else None,
+       "checks": summ, "findings": find,
+       "suppressed": len(rd(f"{out}/suppressed.tsv")), "raw_dir": f"{out}/raw"}
+json.dump(rep, open(f"{out}/report.json","w"), indent=1)
+L = [f"# Security scan {ts} — **{verdict}**", "", f"Share key: `sec-{ts}`", "",
+     f"Severity: " + ", ".join(f"{k} {v}" for k,v in sev.items()) +
+     ("" if prevkeys is None else f"  |  new since last run: {len(new)}, resolved: {fixed}"), "",
+     "| check | status | count | secs | headline |", "|---|---|---|---|---|"]
+L += [f"| {s['id']} | {s['status']} | {s['count']} | {s['seconds']} | {s['headline']} |" for s in summ]
+top = [f for f in find if f["severity"] in ("critical","high","medium")][:25]
+L += ["", "## Top findings (critical/high/medium, max 25)"]
+L += [f"- **{f['severity']}** `{f['check']}`{' 🆕' if f['new'] else ''} {f['message']}" for f in top] or ["- none"]
+if prevkeys is not None and new:
+    L += ["", "## New since last run"] + [f"- {f['severity']} `{f['check']}` {f['message']}" for f in new[:25]]
+L += ["", f"Suppressed by ~/.config/sec-scan/ignore.txt: {len(rd(f'{out}/suppressed.tsv'))}", f"Full detail: `{out}/findings.tsv`, raw tool output in `{out}/raw/`."]
+open(f"{out}/report.md","w").write("\n".join(L)+"\n")
+PY
+
+ln -sfn "$OUT" "$BASE/latest"
+if (( HAVE_SUDO )) && ! grep -qE '^(lynis|rkhunter)	(SKIP|ERROR)' "$OUT/summary.tsv"; then
+  mkdir -p "$HOME/.local/state/sec-scan" && date +%s > "$HOME/.local/state/sec-scan/last-root-scan"
+fi
+echo; cat "$OUT/report.md"
+echo; echo "Report: $OUT/report.md  (json: $OUT/report.json)"
