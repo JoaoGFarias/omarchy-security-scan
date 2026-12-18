@@ -5,6 +5,7 @@
 #   --full           ClamAV scans all of $HOME (default: Downloads, /tmp, ~/.local/bin)
 #   --init-baseline  create rkhunter baseline if missing (only do this on a system you trust)
 #   --path DIR       project tree for trivy (default: $SEC_SCAN_PATH, else ~/Work)
+#   env SEC_SCAN_TRIVY_TIMEOUT  trivy's own time limit (default 15m; trivy alone would stop at 5m)
 #   --skip LIST      comma-separated check ids to skip
 #
 # Output: ~/security-reports/<timestamp>/ (and ~/security-reports/latest symlink)
@@ -178,7 +179,9 @@ check_clamav() {
 check_trivy() {
   need trivy || return
   [[ -d "$SCAN_PATH" ]] || { result trivy SKIP 0 "path not found: $SCAN_PATH"; return; }
-  trivy fs --quiet --scanners vuln,secret,misconfig --format json \
+  # A per-tool limit: a hung trivy reports ERROR on its own instead of letting
+  # systemd kill the whole run (and its report) at the service's 1h timeout.
+  trivy fs --quiet --timeout "${SEC_SCAN_TRIVY_TIMEOUT:-15m}" --scanners vuln,secret,misconfig --format json \
     --skip-dirs node_modules --skip-dirs .git --skip-dirs target --skip-dirs .venv \
     -o "$RAW/trivy.json" "$SCAN_PATH" > "$RAW/trivy.log" 2>&1
   [[ -s "$RAW/trivy.json" ]] || { result trivy ERROR 0 "no output, see raw/trivy.log"; return; }

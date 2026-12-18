@@ -81,7 +81,7 @@ The daily timer runs without sudo and sends a notification with the verdict. It 
 
 To suppress known noise, add one extended regex per line to `~/.config/sec-scan/ignore.txt`. Each line is matched against `<check><TAB><message>`; comment lines start with `#`. Keep rules narrow, and never hide `trivy_secret`. The skill also reads `~/.config/sec-scan/triage-notes.md`, if present, for context about your machine, such as vendored trees and worktree layouts.
 
-Set `SEC_SCAN_PATH` to change the default trivy tree.
+Set `SEC_SCAN_PATH` to change the default trivy tree, and `SEC_SCAN_TRIVY_TIMEOUT` (default `15m`) to change trivy's time limit.
 
 ## Settings and IPC
 
