@@ -1,25 +1,52 @@
 #!/usr/bin/env bash
 # Installs the scanner this widget reads: sec-scan and sec-scan-daily into
 # ~/.local/bin, a daily systemd user timer, and (if Claude Code is installed)
-# the /sec-report-triage skill. Existing files are kept unless --force.
+# the /sec-report-triage skill.
 #
-# Usage: ./install.sh [--force] [--no-timer] [--no-skill]
+# Usage: ./install.sh [--link] [--force] [--no-timer] [--no-skill]
+#   --link      symlink to the files in this plugin folder instead of copying,
+#               so `omarchy plugin update joao.secscan` updates them too
+#   --force     replace files that already exist (each one is first moved
+#               aside to <file>.bak-<timestamp>)
+#   --no-timer  leave out the systemd timer
+#   --no-skill  leave out the Claude Code skill
+# Without --force an existing file is kept. With --link a file that is
+# byte-identical to this folder's copy is replaced by a link without --force.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-force=0 timer=1 skill=1
+link=0 force=0 timer=1 skill=1
 for a in "$@"; do
   case $a in
+    --link) link=1 ;;
     --force) force=1 ;;
     --no-timer) timer=0 ;;
     --no-skill) skill=0 ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
+stamp=$(date +%Y%m%d-%H%M%S)
 
 put() { # put <src> <dest> <mode>
-  if [[ -e $2 && $force -eq 0 ]]; then echo "kept     $2 (exists; --force to replace)"; return; fi
-  install -D -m "$3" "$1" "$2"; echo "installed $2"
+  local src=$1 dest=$2 mode=$3
+  if [[ -L $dest && $(readlink -f "$dest") == "$(readlink -f "$src")" ]]; then
+    echo "linked   $dest (already)"; return
+  fi
+  if [[ -e $dest || -L $dest ]]; then
+    if (( link )) && [[ ! -L $dest ]] && cmp -s "$src" "$dest"; then
+      rm -f "$dest"                        # identical copy: nothing to lose
+    elif (( force )); then
+      mv "$dest" "$dest.bak-$stamp"; echo "moved    $dest -> $dest.bak-$stamp"
+    else
+      echo "kept     $dest (differs; --force to replace)"; return
+    fi
+  fi
+  mkdir -p "$(dirname "$dest")"
+  if (( link )); then
+    chmod "$mode" "$src"; ln -s "$src" "$dest"; echo "linked   $dest"
+  else
+    install -m "$mode" "$src" "$dest"; echo "installed $dest"
+  fi
 }
 
 put "$here/extras/bin/sec-scan" "$HOME/.local/bin/sec-scan" 755
@@ -42,8 +69,11 @@ done
 if (( ${#missing[@]} )); then
   echo
   echo "Missing tools (their checks are SKIPped until installed): ${missing[*]}"
-  echo "  sudo pacman -S --needed jq arch-audit trivy lynis rkhunter clamav nmap wl-clipboard libnotify"
+  echo "Install them with your package manager, e.g. on Arch:"
+  echo "  jq arch-audit trivy lynis rkhunter clamav nmap wl-clipboard libnotify"
 fi
 echo
 echo "Run 'sec-scan' once from a terminal (it asks for sudo), then:"
 echo "  omarchy bar put joao.secscan --section right"
+(( link )) && echo "After 'omarchy plugin update joao.secscan', run: systemctl --user daemon-reload"
+exit 0

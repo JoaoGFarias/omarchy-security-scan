@@ -31,17 +31,41 @@ sec-scan            # first run from a terminal: asks for sudo and records the b
 omarchy bar put joao.secscan --section right
 ```
 
-`install.sh` copies `sec-scan` and `sec-scan-daily` to `~/.local/bin`, installs and starts `sec-scan.timer` (daily at 07:00, catching up after sleep once the network is back), and installs the skill into `~/.claude/skills` if Claude Code is present. It never overwrites an existing file unless you pass `--force`; `--no-timer` and `--no-skill` leave those parts out. It also lists any scanner tools that are missing:
+`install.sh` copies `sec-scan` and `sec-scan-daily` to `~/.local/bin`. It also installs and starts `sec-scan.timer`, which runs daily at 07:00 and, after sleep, catches up once the network is back. If Claude Code is present, it installs the skill into `~/.claude/skills`. Options:
+
+- `--link`: links to this folder's files instead of copying them, so updating the plugin updates the scanner, timer and skill too.
+- `--force`: replaces files that already exist, after moving each one aside to `<file>.bak-<timestamp>`. Without it, existing files are kept.
+- `--no-timer` and `--no-skill`: leave those parts out.
+
+The installer installs no packages. It lists the scanner tools that are missing, and their checks report SKIP until you install them. On Arch:
 
 ```bash
 sudo pacman -S --needed jq arch-audit trivy lynis rkhunter clamav nmap wl-clipboard libnotify
 ```
 
+## Update
+
+```bash
+omarchy plugin update joao.secscan
+systemctl --user daemon-reload     # only matters with --link, if the timer or service changed
+```
+
+With `--link` this is all you need. With copies, run `./install.sh --force` afterwards.
+
+## Remove
+
+```bash
+~/.config/omarchy/plugins/joao.secscan/uninstall.sh
+omarchy plugin remove joao.secscan
+```
+
+`uninstall.sh` stops and removes the timer and removes the scripts and the skill. A copy you have edited is kept unless you pass `--force`. Your reports (`~/security-reports`), ignore rules (`~/.config/sec-scan`) and state (`~/.local/state/sec-scan`) are left alone; delete them by hand if you want.
+
 ## Using the scanner
 
 ```bash
 sec-scan                    # all checks; root-only ones need a terminal for sudo
-sec-scan --path ~/code      # trivy scans this tree (default ~/Work)
+sec-scan --path ~/code      # trivy scans this tree (default $SEC_SCAN_PATH, else ~/Work)
 sec-scan --full             # ClamAV over all of $HOME
 sec-scan --skip nmap,trivy
 ```
@@ -55,7 +79,9 @@ Each run writes `~/security-reports/<timestamp>/` and points `~/security-reports
 
 The daily timer runs without sudo and sends a notification with the verdict. It sends a reminder once the sudo scan is 7 days old.
 
-To suppress known noise, add one extended regex per line to `~/.config/sec-scan/ignore.txt`. Each line is matched against `<check><TAB><message>`; comment lines start with `#`. Keep rules narrow, and never hide `trivy_secret`.
+To suppress known noise, add one extended regex per line to `~/.config/sec-scan/ignore.txt`. Each line is matched against `<check><TAB><message>`; comment lines start with `#`. Keep rules narrow, and never hide `trivy_secret`. The skill also reads `~/.config/sec-scan/triage-notes.md`, if present, for context about your machine, such as vendored trees and worktree layouts.
+
+Set `SEC_SCAN_PATH` to change the default trivy tree.
 
 ## Settings and IPC
 

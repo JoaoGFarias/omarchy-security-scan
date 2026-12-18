@@ -23,6 +23,7 @@ Turn the newest `sec-scan` report into a short list of real actions, and act on 
 | `~/.config/sec-scan/ignore.txt` | suppression rules: one ERE per line, matched against `"<check>\t<message>"`, **never the key** |
 | `~/.local/bin/sec-scan` | the scanner; `grep -n 'finding ' ~/.local/bin/sec-scan` shows each check's message format |
 | `~/.local/state/sec-scan/last-root-scan` | epoch of the last sudo run (lynis/rkhunter/full integrity) |
+| `~/.config/sec-scan/triage-notes.md` | optional, this machine's own context (known vendored trees, worktree layouts, past decisions); read it if present |
 
 ## Commands
 
@@ -45,7 +46,7 @@ comm -13 <(awk -F'\t' -v c="^$CHECK" '$1 ~ c {print $3}' ../$OLD/findings.tsv | 
          <(awk -F'\t' -v c="^$CHECK" '$1 ~ c {print $3}' findings.tsv | sort -u)        # new; -23 for resolved
 
 # C4  is a vulnerable manifest or Dockerfile ever installed or built? Run in the project root; DIR = the finding's
-#     directory relative to the project (e.g. var/builds/src). Output lists code/build files that mention DIR, from
+#     directory relative to the project (e.g. third_party/foo). Output lists code/build files that mention DIR, from
 #     outside DIR. A hit only counts if it INSTALLS that manifest (pip/uv -r, poetry) or BUILDS that Dockerfile
 #     (docker/podman build -f); read each hit. A cmake/compile of the source tree does not make its manifests live.
 grep -rnF "$DIR" --include='*.py' --include='*.sh' --include='*.toml' --include='*.yml' --include='*.yaml' \
@@ -62,7 +63,7 @@ awk -F'\t' '$2!="info"{m=$4; if($1=="trivy_vuln" && m !~ / in /){split($3,k,":")
   | grep -E "$RE" || echo "OK: no rule hides a secret"
 
 # C7  check a suspected AWS key without printing it
-#     FILE = the path from the finding's key, e.g. ~/Work/<path before the first ":">
+#     FILE = the trivy scan root (sec-scan --path, default ~/Work) + the finding key's path before the first ":"
 k=$(grep -oE 'AKIA[A-Z0-9]{16}' "$FILE" | head -1)
 case "$k" in "") echo "no AKIA key in $FILE (check FILE, or it is another secret type)";;
   AKIAIOSFODNN7EXAMPLE|AKIAABCDEFGHIJKLMNOP) echo placeholder;; *) echo "REAL? ${k:0:4}...${k: -4}";; esac
@@ -70,7 +71,7 @@ case "$k" in "") echo "no AKIA key in $FILE (check FILE, or it is another secret
 
 ## Process
 
-1. **Resolve and load.** Run `readlink -f ~/security-reports/latest`, then read `report.json`. If `ignore.txt` or `sec-scan` is newer than the run (`stat -c %y`), the report predates those edits. Then `suppressed.tsv`, the verdict and the counts are all out of date. Say so in the status line and rely on C5.
+1. **Resolve and load.** Run `readlink -f ~/security-reports/latest`, then read `report.json`, and `~/.config/sec-scan/triage-notes.md` if it exists. If `ignore.txt` or `sec-scan` is newer than the run (`stat -c %y`), the report predates those edits. Then `suppressed.tsv`, the verdict and the counts are all out of date. Say so in the status line and rely on C5.
 
 2. **Fix the checks before reading the findings.** For each ERROR check, and each WARN/FAIL check with a vague headline, read `raw/<id>.err`/`.log`.
    - **Transient cause** (DNS, network, lock) → re-run just that tool now (C2 for pkg_cve). Don't re-run the whole `sec-scan` without asking: it takes minutes and wants sudo.
@@ -87,7 +88,7 @@ case "$k" in "") echo "no AKIA key in $FILE (check FILE, or it is another secret
 
    | Finding | How to check it |
    |---|---|
-   | trivy, any path | `git -C <dir> check-ignore -v <path>` and `git -C <dir> remote -v` (a vendored upstream clone?). If it isn't a repo, check `ls -la` and what the folder is for. `mutants/` and `<project>-wt/<branch>/` hold copies of the main tree |
+   | trivy, any path | `git -C <dir> check-ignore -v <path>` and `git -C <dir> remote -v` (a vendored upstream clone?). If it isn't a repo, check `ls -la` and what the folder is for. Mutation-testing output, git worktrees and build caches often hold copies of the main tree, so a finding there is usually a duplicate of one in the source |
    | trivy_vuln | C4: is that manifest ever installed or built outside the vendored dir? |
    | trivy_secret | C7 for AWS keys. For any other kind, print only its length and the first and last 4 characters. Read the surrounding code with the value masked by `sed -E` |
    | trivy_misconf (root user, no HEALTHCHECK) | read the Dockerfile header: is running as root intentional and documented? Is the image ever built? |
@@ -112,7 +113,7 @@ case "$k" in "") echo "no AKIA key in $FILE (check FILE, or it is another secret
 
      Append them; never rewrite existing rules unless the user agrees.
    - **Never suppress a real secret.** If a secret looks real, tell the user to rotate it at the provider first; cleaning the file or git history comes second.
-   - **sudo / system changes** (`omarchy update`, `pacman -Syu`, the root scan): the user runs them; give the command.
+   - **sudo / system changes** (a system update such as `pacman -Syu` or `omarchy update`, the root scan): the user runs them; give the command.
 
 7. **Verify.** After any rule change, run C5 and C6.
    - **C5:** only findings you classified as real should be left. A check that errored has no rows here; its real findings come from the step 2 re-run, so report them separately.

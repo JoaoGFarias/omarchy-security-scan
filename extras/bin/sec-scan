@@ -4,7 +4,7 @@
 # Usage: sec-scan [--full] [--init-baseline] [--path DIR] [--skip a,b,c] [--list]
 #   --full           ClamAV scans all of $HOME (default: Downloads, /tmp, ~/.local/bin)
 #   --init-baseline  create rkhunter baseline if missing (only do this on a system you trust)
-#   --path DIR       project tree for trivy (default: ~/Work)
+#   --path DIR       project tree for trivy (default: $SEC_SCAN_PATH, else ~/Work)
 #   --skip LIST      comma-separated check ids to skip
 #
 # Output: ~/security-reports/<timestamp>/ (and ~/security-reports/latest symlink)
@@ -15,7 +15,7 @@
 #   raw/<id>.log   full raw tool output for drill-down
 set -uo pipefail
 
-FULL=0; INIT_BASELINE=0; SCAN_PATH="$HOME/Work"; SKIP=","; LIST=0
+FULL=0; INIT_BASELINE=0; SCAN_PATH="${SEC_SCAN_PATH:-$HOME/Work}"; SKIP=","; LIST=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full) FULL=1 ;;
