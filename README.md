@@ -68,7 +68,10 @@ sec-scan                    # all checks; root-only ones need a terminal for sud
 sec-scan --path ~/code      # trivy scans this tree (default $SEC_SCAN_PATH, else ~/Work)
 sec-scan --full             # ClamAV over all of $HOME
 sec-scan --skip nmap,trivy
+sec-scan --no-triage        # don't offer the Claude triage session at the end
 ```
+
+Run from a terminal, a scan whose verdict is WARN or FAIL ends by offering to start Claude Code with `/sec-report-triage` (Enter accepts). It asks only when `claude` is on your `PATH` and the skill is installed. Scheduled runs and `SEC_SCAN_NO_TRIAGE=1` never ask.
 
 Each run writes `~/security-reports/<timestamp>/` and points `~/security-reports/latest` at it:
 
