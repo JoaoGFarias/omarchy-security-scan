@@ -71,7 +71,7 @@ sec-scan --skip nmap,trivy
 sec-scan --no-triage        # don't offer the Claude triage session at the end
 ```
 
-Run from a terminal, a scan whose verdict is WARN or FAIL ends by offering to start Claude Code with `/sec-report-triage` (Enter accepts). It asks only when `claude` is on your `PATH` and the skill is installed. Scheduled runs and `SEC_SCAN_NO_TRIAGE=1` never ask.
+Run from a terminal, a scan whose verdict is WARN or FAIL ends by offering to start Claude Code with `/sec-report-triage`. The offer says what Claude Code would read and send to Anthropic's API (the report, your ignore rules and triage notes, and any raw log or project file it opens while verifying a finding), and it starts only if you type `yes`. It asks only when `claude` is on your `PATH` and the skill is installed. Scheduled runs and `SEC_SCAN_NO_TRIAGE=1` never ask.
 
 Each run writes `~/security-reports/<timestamp>/` and points `~/security-reports/latest` at it:
 

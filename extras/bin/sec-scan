@@ -306,9 +306,19 @@ echo; echo "Report: $OUT/report.md  (json: $OUT/report.json)"
 VERDICT=$(jq -r .verdict "$OUT/report.json" 2>/dev/null)
 SKILL_FILE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/sec-report-triage/SKILL.md"
 if (( TRIAGE )) && [[ -t 0 && -t 1 && "$VERDICT" != PASS && -f "$SKILL_FILE" ]] && command -v claude >/dev/null 2>&1; then
-  echo
-  read -rp "Verdict $VERDICT. Start a Claude session running /sec-report-triage now? [Y/n] " ans
-  if [[ -z "$ans" || "$ans" =~ ^[Yy] ]]; then
+  # Affirmative consent only: say what leaves the machine and where it goes; anything but "yes" declines.
+  cat <<EOF
+
+Verdict $VERDICT. Claude Code can triage this report with /sec-report-triage.
+If you agree, Claude Code sends what it reads to Anthropic's API (or the provider your
+Claude Code is configured for). That includes this report ($OUT: findings with
+package names, CVEs, file paths and open ports), your ~/.config/sec-scan/ignore.txt and
+triage-notes.md, and any raw tool log or project file it opens while verifying a finding.
+Secret values are not in the report; the skill prints only masked fragments of them.
+Nothing is sent if you decline.
+EOF
+  read -rp "Type 'yes' to start Claude now, anything else to skip: " ans
+  if [[ "$ans" == yes ]]; then
     (( HAVE_SUDO )) && { kill "$KEEPALIVE" 2>/dev/null; trap - EXIT; }
     cd "$HOME" && exec claude "/sec-report-triage"
   fi
