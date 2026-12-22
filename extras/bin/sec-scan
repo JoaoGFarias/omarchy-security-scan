@@ -155,11 +155,35 @@ check_rkhunter() {
   fi
   sudo -n rkhunter --update > "$RAW/rkhunter.update.log" 2>&1 || true
   sudo -n rkhunter --check --sk --nocolors --rwo > "$RAW/rkhunter.log" 2>&1
-  local n=0 line
-  while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
-    n=$((n+1)); finding rkhunter medium "$(md5sum <<<"$line" | cut -c1-8)" "$line"
-  done < <(grep -E '^Warning' "$RAW/rkhunter.log")
+  # A warning that ends in ':' names its subject on the indented lines below it. Fold that in, so
+  # each changed file or suspicious item is its own finding with its own key (a bare header would
+  # give every changed file the same key, and a new one would never count as new). For changed
+  # files the key also covers the hashes, so a file that changes again gets a new key.
+  local n=0 key msg
+  while IFS=$'\t' read -r key msg; do
+    n=$((n+1)); finding rkhunter medium "$(md5sum <<<"$key" | cut -c1-8)" "$msg"
+  done < <(awk '
+    function emit(m, k) { printf "%s\t%s\n", k, m; items++ }
+    function flush() {
+      if (!open) return
+      if (fp && file != "") emit(hdr " " file, hdr " " file det)
+      else if (!items) emit(hdr, hdr)
+      open = 0
+    }
+    /^Warning/ {
+      flush(); hdr = $0; sub(/[[:space:]]+$/, "", hdr); gsub(/\t/, " ", hdr)
+      items = 0; file = ""; det = ""
+      if (hdr ~ /:$/) { open = 1; fp = (hdr ~ /file properties have changed/) } else emit(hdr, hdr)
+      next
+    }
+    open && /^[[:space:]]+[^[:space:]]/ {
+      l = $0; sub(/^[[:space:]]+/, "", l); gsub(/\t/, " ", l)
+      if (fp) { if (l ~ /^File: /) file = substr(l, 7); else det = det " " l }
+      else emit(hdr " " l, hdr " " l)
+      next
+    }
+    { flush() }
+    END { flush() }' "$RAW/rkhunter.log")
   if (( n == 0 )); then result rkhunter PASS 0 "no rootkit warnings"
   else result rkhunter WARN "$n" "$n rkhunter warnings (often false positives on Arch; verify)"; fi
 }
