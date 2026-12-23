@@ -1,27 +1,30 @@
 #!/usr/bin/env bash
 # Installs the scanner this widget reads: sec-scan and sec-scan-daily into
-# ~/.local/bin, a daily systemd user timer, and (if Claude Code is installed)
-# the /sec-report-triage skill.
+# ~/.local/bin and a daily systemd user timer. The /sec-report-triage Claude
+# Code skill is installed only on request (--skill).
 #
-# Usage: ./install.sh [--link] [--force] [--no-timer] [--no-skill]
+# Usage: ./install.sh [--link] [--force] [--no-timer] [--skill]
 #   --link      symlink to the files in this plugin folder instead of copying,
 #               so `omarchy plugin update joao.secscan` updates them too
 #   --force     replace files that already exist (each one is first moved
 #               aside to <file>.bak-<timestamp>)
 #   --no-timer  leave out the systemd timer
-#   --no-skill  leave out the Claude Code skill
+#   --skill     also install the /sec-report-triage skill into ~/.claude/skills
+#               (gives Claude Code new instructions; off by default)
+#   --no-skill  accepted for compatibility; leaving the skill out is the default
 # Without --force an existing file is kept. With --link a file that is
 # byte-identical to this folder's copy is replaced by a link without --force.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-link=0 force=0 timer=1 skill=1
+link=0 force=0 timer=1 skill=0
 for a in "$@"; do
   case $a in
     --link) link=1 ;;
     --force) force=1 ;;
     --no-timer) timer=0 ;;
+    --skill) skill=1 ;;
     --no-skill) skill=0 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -54,7 +57,7 @@ ours() { [[ -L $2 && $(readlink -f "$2") == "$(readlink -f "$1")" ]] || { [[ ! -
 
 put "$here/extras/bin/sec-scan" "$HOME/.local/bin/sec-scan" 755
 put "$here/extras/bin/sec-scan-daily" "$HOME/.local/bin/sec-scan-daily" 755
-if (( skill )) && [[ -d $HOME/.claude ]]; then
+if (( skill )); then
   put "$here/extras/claude-skill/sec-report-triage/SKILL.md" "$HOME/.claude/skills/sec-report-triage/SKILL.md" 644
 fi
 if (( timer )); then
@@ -84,5 +87,6 @@ fi
 echo
 echo "Run 'sec-scan' once from a terminal (it asks for sudo), then:"
 echo "  omarchy bar put joao.secscan --section right"
+(( skill )) || echo "The Claude Code skill was not installed; rerun with --skill to add /sec-report-triage."
 (( link )) && echo "After 'omarchy plugin update joao.secscan', run: systemctl --user daemon-reload"
 exit 0

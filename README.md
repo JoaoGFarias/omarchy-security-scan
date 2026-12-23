@@ -31,11 +31,12 @@ sec-scan            # first run from a terminal: asks for sudo and records the b
 omarchy bar put joao.secscan --section right
 ```
 
-`install.sh` copies `sec-scan` and `sec-scan-daily` to `~/.local/bin`. It also installs and starts `sec-scan.timer`, which runs daily at 07:00 and, after sleep, catches up once the network is back. If Claude Code is present, it installs the skill into `~/.claude/skills`. Options:
+`install.sh` copies `sec-scan` and `sec-scan-daily` to `~/.local/bin`. It also installs and starts `sec-scan.timer`, which runs daily at 07:00 and, after sleep, catches up once the network is back. It does not install the Claude Code skill unless you pass `--skill`, because the skill gives Claude Code new instructions. Options:
 
 - `--link`: links to this folder's files instead of copying them, so updating the plugin updates the scanner, timer and skill too.
 - `--force`: replaces files that already exist, after moving each one aside to `<file>.bak-<timestamp>`. Without it, existing files are kept.
-- `--no-timer` and `--no-skill`: leave those parts out.
+- `--skill`: also installs the `/sec-report-triage` skill into `~/.claude/skills`. Without it, the bar's triage button and the end-of-scan triage offer have no skill to use.
+- `--no-timer`: leaves out the timer. (`--no-skill` is still accepted; leaving the skill out is now the default.)
 
 The installer installs no packages. It lists the scanner tools that are missing, and their checks report SKIP until you install them. On Arch:
 
